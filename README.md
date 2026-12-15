@@ -27,40 +27,46 @@ copy .env.example .env      # then put your GROQ_API_KEY in .env
 ```powershell
 streamlit run app.py                                     # the web app
 python scripts/bulk_ingest.py "D:\papers" --recursive    # import a whole folder
-pytest                                                   # fast tests (no GPU / API needed)
+pytest                                                   # fast tests: pip install -r requirements-dev.txt
 ```
 
 The first run downloads the embedding and re-ranker models (about 3.6 GB) from Hugging Face into
 `.models/` inside the project, so nothing large is written to `C:`.
 
-## Deploy to Hugging Face Spaces
+## Deploy (free): Streamlit Community Cloud
 
-`scripts/build_space.py` packages the app as a Docker Space on Hugging Face's free CPU hardware
-(2 vCPU, 16 GB RAM). It ships with the sample papers already indexed and locked, so visitors can ask
-questions straight away.
+The repository is ready to deploy as a public demo. Free hosting has no GPU and about 2.7 GB of
+memory, so the `cloud` profile (`profiles/cloud.env`) switches to small CPU models
+(`bge-small-en-v1.5` and `ms-marco-MiniLM-L-6-v2`). It also turns on demo mode, and serves the
+pre-built library in `demo_data/`, where the sample papers are already indexed and locked. Measured
+on 2 CPU threads: about 1.3 GB of RAM, about 4 s to search, and about 35 s to upload a 19-page PDF.
 
-1. Create a Hugging Face account, then an access token with **write** permission
-   (*Settings → Access Tokens*).
-2. Log in once: `hf auth login` (or set the `HF_TOKEN` environment variable).
-3. Build and upload:
-   ```powershell
-   python scripts/build_space.py --space YOUR_NAME/documind --github-url https://github.com/Ayyyush/DocuMind --set-groq-secret
+1. Push this repository to GitHub.
+2. Sign in at [share.streamlit.io](https://share.streamlit.io) with GitHub, then choose
+   **Create app → Deploy a public app from GitHub**.
+3. Pick the repository and branch, and set the main file to `app.py`.
+4. Under **Advanced settings**, choose Python **3.12** and paste these secrets:
+   ```toml
+   GROQ_API_KEY = "your-groq-key"
+   RAG_PROFILE = "cloud"
    ```
-   `--set-groq-secret` copies `GROQ_API_KEY` from `.env` into the Space's private secrets. Leave it out
-   to add the key yourself under the Space's *Settings → Secrets*. Without `--space`, the script only
-   builds `build/space/` so you can inspect it.
-4. The first build takes a few minutes. The app then runs at `https://huggingface.co/spaces/YOUR_NAME/documind`.
-
-Without a GPU, the Space uses smaller models: `bge-small-en-v1.5` for embeddings and
-`ms-marco-MiniLM-L-6-v2` for re-ranking. On 2 CPU threads they take about 1 s per question, where the
-GPU models would take about 30 s. Searching takes about 4 s, and a 19-page PDF uploads in about 35 s.
+5. Click **Deploy**. The first start installs the packages and downloads the models (about 300 MB),
+   so it takes a few minutes.
 
 Good to know:
-- Free Spaces sleep when nobody uses them, and wake up (more slowly) on the next visit.
-- Visitors' uploads are shared and disappear when the Space restarts. The demo limits PDFs to
-  40 pages and the library to 30 documents (`MAX_PDF_PAGES`, `MAX_LIBRARY_DOCS`).
+- Apps sleep after 12 hours without visitors, and wake up on the next visit.
+- Visitors' uploads are shared with everyone and disappear when the app restarts. PDFs are limited
+  to 40 pages and the library to 30 documents (`MAX_PDF_PAGES`, `MAX_LIBRARY_DOCS`).
 - Every visitor shares your Groq quota (about 100 requests per day per model on the free tier).
-- To change the demo papers, put PDFs in a folder and pass `--pdfs FOLDER`.
+- To ship other papers, run `python scripts/build_demo_data.py --pdfs FOLDER` and commit `demo_data/`.
+  It indexes with the cloud profile's models, which the hosted app has to search with.
+
+### Hugging Face Spaces (needs a PRO subscription)
+
+Hugging Face now charges for Docker Spaces, even on free CPU hardware. With a PRO account,
+`python scripts/build_space.py --space YOUR_NAME/documind --set-groq-secret` builds and uploads a
+Docker Space with the same `cloud` profile and the models baked into the image. It logs in with
+`hf auth login` or `HF_TOKEN`.
 
 ## How it scales
 
@@ -92,7 +98,9 @@ rag/models.py       embedding, re-ranker and chunker models (lazy; fp16/fp32 pic
 rag/retrieval.py    hybrid search, MMR, RRF, diversity, re-ranking
 rag/engine.py       query planning, answering, verification, summaries
 scripts/bulk_ingest.py
-scripts/build_space.py   packages the app for Hugging Face Spaces
+scripts/build_demo_data.py  builds demo_data/, the library a public deployment ships with
+scripts/build_space.py      packages the app for Hugging Face Spaces
+profiles/cloud.env  settings for free CPU hosting (RAG_PROFILE=cloud)
 tests/
 ```
 

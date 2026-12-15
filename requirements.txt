@@ -1,15 +1,12 @@
-# Install the CUDA build of PyTorch first (NVIDIA GPU):
-#   pip install torch --index-url https://download.pytorch.org/whl/cu126
-# CPU-only machines can skip that line; the plain `torch` wheel is pulled in below.
-torch>=2.5
-sentence-transformers>=4.0
-chromadb>=1.0
-pypdf>=5.0
-groq>=0.30
-streamlit>=1.57
-python-dotenv>=1.0
-pandas>=2.2
-numpy>=1.26
-
-# dev
-pytest>=8.0
+# Versions tested together. On a machine with an NVIDIA GPU, install the CUDA build of PyTorch first:
+#   pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu126
+# Elsewhere (and on Streamlit Community Cloud) the line below installs the standard build.
+torch==2.14.1
+sentence-transformers==6.3.0
+chromadb==1.5.9
+pypdf==7.3.1
+groq==1.7.0
+streamlit==1.68.0
+python-dotenv==1.2.4
+pandas==3.1.2
+numpy==2.5.5

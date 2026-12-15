@@ -1,0 +1,2 @@
+# Pre-built demo library (SQLite + Chroma files): never touch line endings.
+demo_data/** binary
