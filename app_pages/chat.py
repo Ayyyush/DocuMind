@@ -155,7 +155,14 @@ prompt = st.chat_input("Ask a question about your documents", submit_mode="disab
 
 if not messages and engine.stats()["docs"] > 0:
     suggestions = st.empty()
-    picked = suggestions.pills("Try asking", list(SUGGESTIONS), label_visibility="collapsed", key="suggestion")
+    with suggestions.container():
+        picked = st.pills("Try asking", list(SUGGESTIONS), label_visibility="collapsed", key="suggestion")
+        if engine.settings.demo_mode:
+            names = ", ".join(f"*{d.display_name}*" for d in engine.list_documents()[:5])
+            st.caption(
+                f":material/info: This demo comes with {names}. "
+                "Add your own PDFs on the **Library** page."
+            )
     if picked and not prompt:
         prompt = SUGGESTIONS[picked]
     if prompt:

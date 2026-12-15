@@ -152,8 +152,13 @@ class Models:
     def rerank(self, query: str, passages: Sequence[str]) -> np.ndarray:
         if not passages:
             return np.empty(0, dtype=np.float32)
+        import torch
+
+        # Always map to 0-1 probabilities: BGE re-rankers apply a sigmoid themselves, but others (e.g. the
+        # ms-marco MiniLM used on CPU) return raw logits, which would break the relevance labels.
         scores = self.reranker.predict(
-            [(query, p) for p in passages], batch_size=16, show_progress_bar=False, convert_to_numpy=True
+            [(query, p) for p in passages], batch_size=16, show_progress_bar=False, convert_to_numpy=True,
+            activation_fn=torch.nn.Sigmoid(),
         )
         return np.asarray(scores, dtype=np.float32)
 

@@ -5,8 +5,10 @@ from rag.llm import describe_error
 from ui.shared import ensure_models_loaded, get_engine
 
 engine = get_engine()
+settings = engine.settings
 MAX_COLLECTION_SUMMARY = 10
 ACTIONS = [":material/summarize: Summary", ":material/delete: Delete"]
+LOCKED_ACTIONS = [":material/summarize: Summary"]  # protected documents can't be deleted
 
 
 # --------------------------------------------------------------------------- dialogs
@@ -50,11 +52,18 @@ def delete_dialog(doc_id: str) -> None:
         f"**{doc.display_name}** and its {doc.chunks:,} passages will be removed from the search index. "
         "This cannot be undone."
     )
+    if doc.protected:
+        st.warning("This document is part of the demo library and is locked.", icon=":material/lock:")
+        return
     row = st.container(horizontal=True, horizontal_alignment="right")
     if row.button("Cancel", key="delete_cancel"):
         st.rerun()
     if row.button("Delete", type="primary", icon=":material/delete:", key="delete_confirm"):
-        engine.delete_document(doc_id)
+        try:
+            engine.delete_document(doc_id)
+        except PermissionError as exc:
+            st.warning(str(exc), icon=":material/lock:")
+            return
         st.toast(f"Deleted {doc.filename}", icon=":material/delete:")
         st.rerun()
 
@@ -73,6 +82,13 @@ def collection_dialog(doc_ids: list[str]) -> None:
 
 
 # --------------------------------------------------------------------------- overview
+if settings.demo_mode:
+    st.info(
+        "The sample papers are locked. Documents you add are shared with other visitors "
+        "and disappear when the demo restarts, so don't upload anything private.",
+        title="This is a public demo",
+        icon=":material/public:",
+    )
 stats = engine.stats()
 with st.container(horizontal=True):
     st.metric("Documents", f"{stats['docs']:,}", border=True)
@@ -82,7 +98,9 @@ with st.container(horizontal=True):
 # ----------------------------------------------------------------------------- upload
 with st.form("upload", clear_on_submit=True):
     st.markdown("**Add documents**")
-    files = st.file_uploader("PDF files", type="pdf", accept_multiple_files=True)
+    files = st.file_uploader(
+        "PDF files", type="pdf", accept_multiple_files=True, max_upload_size=settings.max_upload_mb or None
+    )
     with st.container(horizontal=True, vertical_alignment="center"):
         semantic = st.toggle(
             "Semantic chunking", value=True,
@@ -94,10 +112,18 @@ with st.form("upload", clear_on_submit=True):
         )
         st.space("stretch")
         submitted = st.form_submit_button("Add to library", type="primary", icon=":material/upload:")
-    st.caption(
-        "Each PDF is processed on its own; the existing library is never re-indexed. "
-        "For thousands of files, use `python scripts/bulk_ingest.py <folder>`."
-    )
+    limits = []
+    if settings.max_upload_mb:
+        limits.append(f"{settings.max_upload_mb} MB")
+    if settings.max_pdf_pages:
+        limits.append(f"{settings.max_pdf_pages} pages")
+    if limits:
+        st.caption(f"Each PDF can be up to {' and '.join(limits)}. Text-based PDFs only (no scans).")
+    else:
+        st.caption(
+            "Each PDF is processed on its own; the existing library is never re-indexed. "
+            "For thousands of files, use `python scripts/bulk_ingest.py <folder>`."
+        )
 
 if submitted and files:
     ensure_models_loaded()
@@ -151,7 +177,7 @@ table = pd.DataFrame(
         "Passages": [d.chunks for d in docs],
         "Added": [d.added_at for d in docs],
         "Summary": [d.summary is not None for d in docs],
-        "Actions": [ACTIONS] * len(docs),
+        "Actions": [LOCKED_ACTIONS if d.protected else ACTIONS for d in docs],
     }
 )
 event = st.dataframe(

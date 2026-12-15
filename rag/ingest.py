@@ -131,13 +131,19 @@ def ingest_pdf(
         return IngestResult(doc_id, filename, "duplicate", existing.pages, existing.chunks,
                             message=f"Already in the library as '{existing.filename}'.")
     if existing:  # leftover from an interrupted ingest
-        store.delete_document(doc_id)
+        store.delete_document(doc_id, force=True)
+    if settings.max_library_docs and store.stats()["docs"] >= settings.max_library_docs:
+        return IngestResult(doc_id, filename, "failed",
+                            message=f"The library is full ({settings.max_library_docs} documents).")
 
     progress(0.05, "Reading PDF")
     try:
         pages = read_pages(data)
     except Exception as exc:  # noqa: BLE001
         return IngestResult(doc_id, filename, "failed", message=f"Could not read PDF: {exc}")
+    if settings.max_pdf_pages and len(pages) > settings.max_pdf_pages:
+        return IngestResult(doc_id, filename, "failed", len(pages),
+                            message=f"It has {len(pages)} pages; the limit is {settings.max_pdf_pages}.")
     if not any(pages):
         return IngestResult(doc_id, filename, "failed", len(pages),
                             message="No extractable text (scanned PDF? OCR it first).")
@@ -175,7 +181,7 @@ def ingest_pdf(
             **meta,
         )
     except Exception as exc:  # noqa: BLE001
-        store.delete_document(doc_id)
+        store.delete_document(doc_id, force=True)
         return IngestResult(doc_id, filename, "failed", len(pages), message=str(exc))
 
     progress(1.0, "Done")

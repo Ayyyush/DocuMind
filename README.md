@@ -33,6 +33,35 @@ pytest                                                   # fast tests (no GPU / 
 The first run downloads the embedding and re-ranker models (about 3.6 GB) from Hugging Face into
 `.models/` inside the project, so nothing large is written to `C:`.
 
+## Deploy to Hugging Face Spaces
+
+`scripts/build_space.py` packages the app as a Docker Space on Hugging Face's free CPU hardware
+(2 vCPU, 16 GB RAM). It ships with the sample papers already indexed and locked, so visitors can ask
+questions straight away.
+
+1. Create a Hugging Face account, then an access token with **write** permission
+   (*Settings → Access Tokens*).
+2. Log in once: `hf auth login` (or set the `HF_TOKEN` environment variable).
+3. Build and upload:
+   ```powershell
+   python scripts/build_space.py --space YOUR_NAME/documind --github-url https://github.com/Ayyyush/DocuMind --set-groq-secret
+   ```
+   `--set-groq-secret` copies `GROQ_API_KEY` from `.env` into the Space's private secrets. Leave it out
+   to add the key yourself under the Space's *Settings → Secrets*. Without `--space`, the script only
+   builds `build/space/` so you can inspect it.
+4. The first build takes a few minutes. The app then runs at `https://huggingface.co/spaces/YOUR_NAME/documind`.
+
+Without a GPU, the Space uses smaller models: `bge-small-en-v1.5` for embeddings and
+`ms-marco-MiniLM-L-6-v2` for re-ranking. On 2 CPU threads they take about 1 s per question, where the
+GPU models would take about 30 s. Searching takes about 4 s, and a 19-page PDF uploads in about 35 s.
+
+Good to know:
+- Free Spaces sleep when nobody uses them, and wake up (more slowly) on the next visit.
+- Visitors' uploads are shared and disappear when the Space restarts. The demo limits PDFs to
+  40 pages and the library to 30 documents (`MAX_PDF_PAGES`, `MAX_LIBRARY_DOCS`).
+- Every visitor shares your Groq quota (about 100 requests per day per model on the free tier).
+- To change the demo papers, put PDFs in a folder and pass `--pdfs FOLDER`.
+
 ## How it scales
 
 | | Original notebook | This version |
@@ -63,6 +92,7 @@ rag/models.py       embedding, re-ranker and chunker models (lazy; fp16/fp32 pic
 rag/retrieval.py    hybrid search, MMR, RRF, diversity, re-ranking
 rag/engine.py       query planning, answering, verification, summaries
 scripts/bulk_ingest.py
+scripts/build_space.py   packages the app for Hugging Face Spaces
 tests/
 ```
 
