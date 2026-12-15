@@ -9,3 +9,7 @@ samples/
 .models/
 .tmp/
 build/
+
+# SQLite runtime files next to the shipped demo library
+demo_data/*-wal
+demo_data/*-shm
