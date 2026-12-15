@@ -1,0 +1,15 @@
+# Install the CUDA build of PyTorch first (NVIDIA GPU):
+#   pip install torch --index-url https://download.pytorch.org/whl/cu126
+# CPU-only machines can skip that line; the plain `torch` wheel is pulled in below.
+torch>=2.5
+sentence-transformers>=4.0
+chromadb>=1.0
+pypdf>=5.0
+groq>=0.30
+streamlit>=1.57
+python-dotenv>=1.0
+pandas>=2.2
+numpy>=1.26
+
+# dev
+pytest>=8.0
