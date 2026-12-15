@@ -1,53 +1,39 @@
 """Build (and optionally upload) a Hugging Face Space that hosts this app as a public demo.
 
-The Space runs on free CPU hardware, so it uses small, fast models (set below), and ships with a
-pre-built, locked library so visitors can ask questions immediately:
+Hugging Face now requires a PRO subscription for Docker Spaces, even on free CPU hardware. For a free
+deployment, use Streamlit Community Cloud instead (see the README).
 
     python scripts/build_space.py                                  # build into build/space/
-    python scripts/build_space.py --space YOUR_NAME/documind       # build and upload
     python scripts/build_space.py --space YOUR_NAME/documind --set-groq-secret
 
-Uploading needs a Hugging Face access token with write permission, in the HF_TOKEN environment
-variable or saved by `hf auth login`. --set-groq-secret copies GROQ_API_KEY from your .env into the
-Space's private secrets; otherwise add it yourself under the Space's Settings -> Secrets.
+The Space runs with RAG_PROFILE=cloud (profiles/cloud.env: small CPU models, demo mode) and ships the
+pre-built library in demo_data/ (scripts/build_demo_data.py builds it if it's missing).
+Uploading needs a Hugging Face token with write permission, in HF_TOKEN or saved by `hf auth login`.
+--set-groq-secret copies GROQ_API_KEY from your .env into the Space's private secrets.
 """
 from __future__ import annotations
 
 import argparse
 import os
 import shutil
-import sqlite3
 import sys
 from importlib.metadata import version
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+from dotenv import dotenv_values
 
-# Settings for the Space (free "CPU Basic": 2 vCPU, 16 GB RAM, no GPU). On 2 CPU threads the
-# laptop models take ~24 s (re-ranker) and ~5 s (embeddings) per question; these take ~1 s each.
-SPACE_ENV = {
-    "DEMO_MODE": "true",
-    "DEVICE": "cpu",
-    "EMBEDDING_MODEL": "BAAI/bge-small-en-v1.5",
-    "RERANKER_MODEL": "cross-encoder/ms-marco-MiniLM-L-6-v2",
-    "RERANK_CANDIDATES": "20",
-    "MAX_UPLOAD_MB": "15",
-    "MAX_PDF_PAGES": "40",
-    "MAX_LIBRARY_DOCS": "30",
-    # Torch would otherwise start one thread per *host* core and thrash the 2 vCPUs it gets.
-    "OMP_NUM_THREADS": "2",
-    "MKL_NUM_THREADS": "2",
-    "TOKENIZERS_PARALLELISM": "false",
-}
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parent)]
+from build_demo_data import DEMO_DATA, build_library, library_titles  # noqa: E402
+
+PROFILE = dotenv_values(ROOT / "profiles" / "cloud.env")
 APP_DIR = "/home/user/app"  # Hugging Face runs Docker Spaces as user 1000; the repo lives here
-CODE = ["app.py", "app_pages", "ui", "rag"]
-PACKAGES = ["sentence-transformers", "chromadb", "pypdf", "groq", "streamlit", "python-dotenv", "pandas", "numpy"]
+FILES = ["app.py", "app_pages", "ui", "rag", "profiles", "requirements.txt"]
 
 
 # ------------------------------------------------------------------------------- files
 def dockerfile() -> str:
-    env = "\n".join(f"    {k}={v} \\" for k, v in SPACE_ENV.items())
+    torch_version = version("torch").split("+")[0]  # 2.14.1+cu126 -> 2.14.1
     return f"""FROM python:3.12-slim
 
 RUN useradd -m -u 1000 user
@@ -55,18 +41,17 @@ USER user
 ENV HOME=/home/user PATH=/home/user/.local/bin:$PATH PYTHONUNBUFFERED=1
 WORKDIR {APP_DIR}
 
-# CPU-only PyTorch (the default wheel bundles ~3 GB of CUDA libraries a CPU Space can't use).
+# CPU-only PyTorch first (the default wheel bundles ~3 GB of CUDA libraries a CPU Space can't use);
+# requirements.txt then finds torch=={torch_version} already installed.
 COPY --chown=user requirements.txt .
-RUN pip install --no-cache-dir torch=={_base_version("torch")} --index-url https://download.pytorch.org/whl/cpu \\
+RUN pip install --no-cache-dir torch=={torch_version} --index-url https://download.pytorch.org/whl/cpu \\
  && pip install --no-cache-dir -r requirements.txt
 
-ENV {env.strip().rstrip(" \\")} \\
-    DATA_DIR={APP_DIR}/demo_data \\
-    HF_HOME={APP_DIR}/.models \\
-    STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
+ENV RAG_PROFILE=cloud HF_HOME={APP_DIR}/.models STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
 
 # Bake the models into the image so a cold start doesn't download them again.
 COPY --chown=user rag rag
+COPY --chown=user profiles profiles
 RUN python -c "from rag.config import get_settings; from rag.models import Models; Models(get_settings()).warm_up()"
 
 COPY --chown=user . .
@@ -104,76 +89,16 @@ Ask questions across a library of PDFs and get answers that cite the page they c
 The demo comes with:
 {papers}
 
-You can add your own PDFs (up to {SPACE_ENV["MAX_PDF_PAGES"]} pages) on the Library page. They are
+You can add your own PDFs (up to {PROFILE["MAX_PDF_PAGES"]} pages) on the Library page. They are
 shared with other visitors and removed when the Space restarts.
 
-This Space runs on free CPU hardware, so it uses smaller models (`{SPACE_ENV["EMBEDDING_MODEL"]}` and
-`{SPACE_ENV["RERANKER_MODEL"]}`) than the GPU version (`bge-large-en-v1.5` and `bge-reranker-v2-m3`).
+This Space runs on CPU, so it uses smaller models (`{PROFILE["EMBEDDING_MODEL"]}` and
+`{PROFILE["RERANKER_MODEL"]}`) than the GPU version (`bge-large-en-v1.5` and `bge-reranker-v2-m3`).
 {code}"""
-
-
-def requirements() -> str:
-    return "\n".join(f"{p}=={version(p)}" for p in PACKAGES) + "\n"
-
-
-def _base_version(package: str) -> str:
-    return version(package).split("+")[0]  # 2.14.1+cu126 -> 2.14.1
 
 
 def write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")  # LF: the files run on Linux
-
-
-# ------------------------------------------------------------------------------ library
-def build_library(out: Path, pdf_dir: Path, source_db: Path) -> list[str]:
-    """Index the PDFs with the Space's models, copy known metadata, and lock every document."""
-    data_dir = out / "demo_data"
-    os.environ.update({k: v for k, v in SPACE_ENV.items() if k != "DEVICE"})  # build on the local GPU
-    os.environ.update(DATA_DIR=str(data_dir), EMBEDDING_PRECISION="fp32", DEMO_MODE="false")
-
-    from rag import RAGEngine  # imported late: settings are read from the environment above
-
-    engine = RAGEngine()
-    known = _known_metadata(source_db)
-    pdfs = sorted(pdf_dir.glob("*.pdf"))
-    if not pdfs:
-        raise SystemExit(f"No PDFs in {pdf_dir}")
-    for pdf in pdfs:
-        data = pdf.read_bytes()
-        from rag.ingest import document_id
-
-        meta = known.get(document_id(data))
-        result = engine.ingest(data, pdf.name, extract_meta=meta is None and engine.llm_ready)
-        if result.status != "added":
-            raise SystemExit(f"{pdf.name}: {result.status} ({result.message})")
-        engine.store.update_document(result.doc_id, protected=True, **(meta or {}))
-        print(f"  indexed {pdf.name}: {result.pages} pages, {result.chunks} passages"
-              + (" (metadata reused)" if meta else ""))
-    names = [d.display_name for d in engine.list_documents()]
-    engine.store.close()
-    return names
-
-
-def _known_metadata(db_path: Path) -> dict[str, dict]:
-    """Titles, authors and summaries already extracted by the local library (saves Groq calls)."""
-    if not db_path.exists():
-        return {}
-    import json
-
-    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
-    rows = db.execute("SELECT * FROM documents WHERE status = 'done'").fetchall()
-    db.close()
-    return {
-        r["doc_id"]: {
-            "title": r["title"],
-            "authors": json.loads(r["authors"] or "[]"),
-            "institutions": json.loads(r["institutions"] or "[]"),
-            "abstract": r["abstract"],
-            "summary": r["summary"],
-        }
-        for r in rows
-    }
 
 
 # ------------------------------------------------------------------------------- upload
@@ -197,7 +122,7 @@ def upload(out: Path, space: str, private: bool, set_groq_secret: bool) -> None:
     api.upload_folder(folder_path=str(out), repo_id=space, repo_type="space",
                       commit_message="Deploy DocuMind demo",
                       # drop files a previous deploy left behind in the folders this script owns
-                      delete_patterns=["app_pages/**", "ui/**", "rag/**", "demo_data/**"])
+                      delete_patterns=["app_pages/**", "ui/**", "rag/**", "profiles/**", "demo_data/**"])
     if set_groq_secret:
         from rag.config import get_settings
 
@@ -213,7 +138,6 @@ def upload(out: Path, space: str, private: bool, set_groq_secret: bool) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", type=Path, default=ROOT / "build" / "space", help="output folder")
-    parser.add_argument("--pdfs", type=Path, default=ROOT / "samples", help="PDFs for the demo library")
     parser.add_argument("--github-url", help="link to the source code, shown on the Space page")
     parser.add_argument("--space", help="upload to this Space, e.g. YOUR_NAME/documind")
     parser.add_argument("--private", action="store_true", help="create the Space as private")
@@ -226,17 +150,19 @@ def main() -> int:
         shutil.rmtree(out)
     out.mkdir(parents=True)
     print(f"Building the Space in {out}")
-    for name in CODE:
+    if not (DEMO_DATA / "rag.db").exists():
+        print("demo_data/ is missing, so building it first:")
+        build_library(DEMO_DATA, (ROOT / "samples").resolve(), ROOT / "data" / "rag.db")
+    for name in [*FILES, "demo_data"]:
         src = ROOT / name
         if src.is_dir():
             shutil.copytree(src, out / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         else:
             shutil.copy2(src, out / name)
-    write(out / "requirements.txt", requirements())
     write(out / "Dockerfile", dockerfile())
-    docs = build_library(out, args.pdfs.resolve(), ROOT / "data" / "rag.db")
+    docs = library_titles(DEMO_DATA)
     write(out / "README.md", readme(args.github_url, docs))
-    print(f"Built {len(docs)} locked documents.")
+    print(f"Built the Space with {len(docs)} locked documents.")
 
     if args.space:
         upload(out, args.space, args.private, args.set_groq_secret)

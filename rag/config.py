@@ -5,10 +5,35 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(PROJECT_ROOT / ".env")
+PROFILES_DIR = PROJECT_ROOT / "profiles"
+
+
+def _load_environment() -> None:
+    """Fill os.environ from, in order of precedence:
+
+    1. the real environment (including a host's secrets),
+    2. profiles/<RAG_PROFILE>.env: committed defaults for one kind of deployment, e.g. "cloud"
+       (small CPU models, demo mode),
+    3. the local .env file.
+
+    load_dotenv never overrides a variable that is already set, so loading in that order is enough.
+    """
+    env_file = PROJECT_ROOT / ".env"
+    name = (os.getenv("RAG_PROFILE") or dotenv_values(env_file).get("RAG_PROFILE") or "").strip()
+    if name:
+        path = PROFILES_DIR / f"{name}.env"
+        if not path.is_file():
+            known = ", ".join(sorted(p.stem for p in PROFILES_DIR.glob("*.env")))
+            raise ValueError(f"RAG_PROFILE={name!r} has no profiles/{name}.env (available: {known}).")
+        load_dotenv(path)
+    load_dotenv(env_file)
+
+
+# Before anything reads the environment: the profile can set thread counts and the model cache.
+_load_environment()
 
 # Keep downloaded Hugging Face models (~3 GB) next to the project instead of the user profile on C:.
 # Must run before sentence-transformers / huggingface_hub are imported anywhere.
@@ -66,7 +91,8 @@ class Settings:
     reranker_precision: str = field(default_factory=lambda: _env_choice("RERANKER_PRECISION", "auto"))
 
     # --- Storage --------------------------------------------------------------
-    data_dir: Path = field(default_factory=lambda: Path(_env("DATA_DIR", str(PROJECT_ROOT / "data"))))
+    # A relative DATA_DIR is relative to the project, not to wherever the app was started from.
+    data_dir: Path = field(default_factory=lambda: PROJECT_ROOT / _env("DATA_DIR", "data"))
 
     # --- Chunking -------------------------------------------------------------
     chunk_max_chars: int = field(default_factory=lambda: _env_int("CHUNK_MAX_CHARS", 1000))
