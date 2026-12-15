@@ -73,6 +73,60 @@ def test_delete_removes_from_every_index(store):
     assert store.vector_count() == 0
 
 
+def test_protected_documents_cannot_be_deleted(store):
+    add_doc(store, "seed", ["locked demo paper"])
+    store.update_document("seed", protected=True)
+    with pytest.raises(PermissionError):
+        store.delete_document("seed")
+    assert store.get_document("seed").protected
+    store.delete_document("seed", force=True)
+    assert store.get_document("seed") is None
+
+
+def test_old_databases_gain_the_protected_column(tmp_path):
+    import sqlite3
+
+    db = sqlite3.connect(tmp_path / "rag.db")  # a library created before the column existed
+    db.execute("CREATE TABLE documents (doc_id TEXT PRIMARY KEY, filename TEXT NOT NULL, source_path TEXT, "
+               "size_bytes INTEGER, pages INTEGER DEFAULT 0, chunks INTEGER DEFAULT 0, title TEXT, "
+               "authors TEXT DEFAULT '[]', institutions TEXT DEFAULT '[]', abstract TEXT, header_text TEXT, "
+               "summary TEXT, status TEXT NOT NULL DEFAULT 'pending', added_at TEXT NOT NULL)")
+    db.execute("INSERT INTO documents (doc_id, filename, status, added_at) VALUES ('old', 'o.pdf', 'done', '')")
+    db.commit()
+    db.close()
+    store = Store(tmp_path / "rag.db", tmp_path / "chroma", "fake")
+    assert store.get_document("old").protected is False
+
+
+def test_ingest_limits(store, tmp_path):
+    from types import SimpleNamespace
+
+    from rag.ingest import ingest_pdf
+
+    pdf = _make_pdf(pages=3)
+    settings = SimpleNamespace(extract_metadata=False, max_library_docs=0, max_pdf_pages=2)
+    result = ingest_pdf(pdf, "long.pdf", store=store, models=None, llm=None, settings=settings)
+    assert result.status == "failed" and "limit is 2" in result.message
+
+    add_doc(store, "d1", ["already here"])
+    settings = SimpleNamespace(extract_metadata=False, max_library_docs=1, max_pdf_pages=0)
+    result = ingest_pdf(pdf, "new.pdf", store=store, models=None, llm=None, settings=settings)
+    assert result.status == "failed" and "full" in result.message
+
+
+def _make_pdf(pages: int) -> bytes:
+    import io
+
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=200, height=200)
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
 def test_pending_documents_are_cleaned_up_on_restart(tmp_path):
     s1 = Store(tmp_path / "rag.db", tmp_path / "chroma", "fake")
     s1.begin_document("half", "x.pdf", None, 1)

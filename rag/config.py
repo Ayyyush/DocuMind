@@ -80,6 +80,14 @@ class Settings:
     # --- Retrieval ------------------------------------------------------------
     rerank_candidates: int = field(default_factory=lambda: _env_int("RERANK_CANDIDATES", 30))
 
+    # --- Public hosting (all off by default; see scripts/build_space.py) ------
+    # Demo mode tells visitors the library is shared and temporary, and locks pre-loaded documents.
+    demo_mode: bool = field(default_factory=lambda: _env_bool("DEMO_MODE", False))
+    # 0 = no limit (uploads then fall back to Streamlit's own 200 MB cap).
+    max_upload_mb: int = field(default_factory=lambda: _env_int("MAX_UPLOAD_MB", 0))
+    max_pdf_pages: int = field(default_factory=lambda: _env_int("MAX_PDF_PAGES", 0))
+    max_library_docs: int = field(default_factory=lambda: _env_int("MAX_LIBRARY_DOCS", 0))
+
     @property
     def chroma_dir(self) -> Path:
         return self.data_dir / "chroma"

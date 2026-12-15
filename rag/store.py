@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS documents (
     abstract      TEXT,
     header_text   TEXT,
     summary       TEXT,
+    protected     INTEGER NOT NULL DEFAULT 0,
     status        TEXT NOT NULL DEFAULT 'pending',
     added_at      TEXT NOT NULL
 );
@@ -102,6 +103,7 @@ class DocumentRecord:
     abstract: str | None = None
     header_text: str | None = None
     summary: str | None = None
+    protected: bool = False  # locked against deletion (e.g. the pre-loaded documents of a public demo)
 
     @property
     def display_name(self) -> str:
@@ -128,6 +130,7 @@ class Store:
         self._db = sqlite3.connect(sqlite_path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        self._migrate()
 
         self._chroma = chromadb.PersistentClient(path=str(chroma_dir))
         self._collection = self._chroma.get_or_create_collection(
@@ -141,6 +144,13 @@ class Store:
             )
         self._max_batch = self._chroma.get_max_batch_size()
         self.cleanup_incomplete()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after a database was created, so existing libraries keep working."""
+        with self._lock, self._db:
+            columns = {row[1] for row in self._db.execute("PRAGMA table_info(documents)")}
+            if "protected" not in columns:
+                self._db.execute("ALTER TABLE documents ADD COLUMN protected INTEGER NOT NULL DEFAULT 0")
 
     # ------------------------------------------------------------- documents
     def get_document(self, doc_id: str) -> DocumentRecord | None:
@@ -193,7 +203,10 @@ class Store:
             )
 
     def update_document(self, doc_id: str, **fields) -> None:
-        allowed = {"pages", "chunks", "title", "authors", "institutions", "abstract", "header_text", "summary", "status"}
+        allowed = {
+            "pages", "chunks", "title", "authors", "institutions", "abstract", "header_text", "summary", "status",
+            "protected",
+        }
         unknown = set(fields) - allowed
         if unknown:
             raise ValueError(f"Unknown document fields: {unknown}")
@@ -206,8 +219,12 @@ class Store:
         with self._lock, self._db:
             self._db.execute(f"UPDATE documents SET {assignments} WHERE doc_id = ?", [*fields.values(), doc_id])
 
-    def delete_document(self, doc_id: str) -> None:
+    def delete_document(self, doc_id: str, force: bool = False) -> None:
+        """Remove a document from every index. Protected documents need `force=True`."""
         with self._lock:
+            doc = self.get_document(doc_id)
+            if doc and doc.protected and not force:
+                raise PermissionError(f"'{doc.display_name}' is locked and can't be deleted.")
             self._collection.delete(where={"doc_id": doc_id})
             with self._db:
                 # ON DELETE CASCADE removes chunks; the trigger keeps FTS in sync.
@@ -218,7 +235,7 @@ class Store:
         with self._lock:
             ids = [r[0] for r in self._db.execute("SELECT doc_id FROM documents WHERE status = 'pending'")]
         for doc_id in ids:
-            self.delete_document(doc_id)
+            self.delete_document(doc_id, force=True)
         return len(ids)
 
     # ---------------------------------------------------------------- chunks
@@ -309,6 +326,12 @@ class Store:
     def vector_count(self) -> int:
         return self._collection.count()
 
+    def close(self) -> None:
+        """Fold the write-ahead log into rag.db and close it, so the folder can be copied as-is."""
+        with self._lock:
+            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self._db.close()
+
 
 def _marks(values: Sequence) -> str:
     return ",".join("?" * len(values))
@@ -330,4 +353,5 @@ def _to_record(row: sqlite3.Row) -> DocumentRecord:
     data = dict(row)
     data["authors"] = json.loads(data.get("authors") or "[]")
     data["institutions"] = json.loads(data.get("institutions") or "[]")
+    data["protected"] = bool(data.get("protected", 0))
     return DocumentRecord(**data)
